@@ -1,0 +1,317 @@
+name: Build widget APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+      - name: Create project
+        run: |
+          mkdir -p app/src/main/java/com/vibe/schedule app/src/main/res/xml app/src/main/res/layout
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "Schedule"
+          include(":app")
+          EOF
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+          echo "org.gradle.jvmargs=-Xmx3g" > gradle.properties
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.vibe.schedule"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.vibe.schedule"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application android:label="Расписание 8D">
+                  <receiver android:name=".W" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                      </intent-filter>
+                      <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_info" />
+                  </receiver>
+              </application>
+          </manifest>
+          EOF
+          cat > app/src/main/res/xml/widget_info.xml <<'EOF'
+          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+              android:minWidth="250dp"
+              android:minHeight="250dp"
+              android:updatePeriodMillis="1800000"
+              android:initialLayout="@layout/widget"
+              android:resizeMode="horizontal|vertical"
+              android:widgetCategory="home_screen" />
+          EOF
+          cat > app/src/main/res/layout/widget.xml <<'EOF'
+          <ImageView xmlns:android="http://schemas.android.com/apk/res/android"
+              android:id="@+id/img"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:scaleType="fitXY" />
+          EOF
+          cat > app/src/main/java/com/vibe/schedule/W.kt <<'EOF'
+          package com.vibe.schedule
+
+          import android.app.AlarmManager
+          import android.app.PendingIntent
+          import android.appwidget.AppWidgetManager
+          import android.appwidget.AppWidgetProvider
+          import android.content.ComponentName
+          import android.content.Context
+          import android.content.Intent
+          import android.graphics.Bitmap
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.Paint
+          import android.graphics.RectF
+          import android.graphics.Typeface
+          import android.os.Bundle
+          import android.text.TextPaint
+          import android.text.TextUtils
+          import android.widget.RemoteViews
+          import java.util.Calendar
+          import kotlin.math.abs
+          import kotlin.math.max
+          import kotlin.math.min
+
+          private data class L(val s: Int, val e: Int, val t: String, val n: String)
+
+          private fun m(h: Int, mi: Int) = h * 60 + mi
+
+          private val DN = listOf("Понедельник", "Вторник", "Среда", "Четверг", "Пятница")
+
+          private val LUNCH_G = "VK гр.1 A424 · Mat гр.2 Robootika"
+
+          private val DAYS = listOf(
+              listOf(
+                  L(m(9, 0), m(10, 30), "Mat (гр.1)", "A309"),
+                  L(m(10, 30), m(11, 10), "Kir", "A309"),
+                  L(m(11, 10), m(12, 10), "Söök/Õue", "AO гр.1 A313 · Mat гр.2 Robootika"),
+                  L(m(12, 10), m(12, 50), "Kir", "A309"),
+                  L(m(13, 0), m(14, 20), "Bio", "A410")
+              ),
+              listOf(
+                  L(m(9, 0), m(9, 40), "Hisp", ""),
+                  L(m(9, 50), m(11, 10), "Keemia", "A408"),
+                  L(m(11, 10), m(12, 10), "Söök/Õue", LUNCH_G),
+                  L(m(12, 10), m(12, 50), "In.õp", "A309"),
+                  L(m(13, 0), m(14, 20), "Mat", "гр.1 A309 · гр.2 Robootika (до 13:40)"),
+                  L(m(14, 30), m(15, 10), "IK", "")
+              ),
+              listOf(
+                  L(m(9, 0), m(9, 40), "Ühisk.", "A423"),
+                  L(m(9, 50), m(11, 10), "Liikumisõp", ""),
+                  L(m(11, 10), m(12, 10), "Söök/Õue", LUNCH_G),
+                  L(m(12, 10), m(12, 50), "Kunst", ""),
+                  L(m(13, 0), m(14, 20), "Hisp", "")
+              ),
+              listOf(
+                  L(m(9, 0), m(9, 40), "Loovtöö", "Arvuti"),
+                  L(m(9, 50), m(11, 10), "Aja", "A309"),
+                  L(m(11, 10), m(12, 10), "Söök/Õue", "VK гр.1 A424"),
+                  L(m(12, 10), m(12, 50), "Geo", "A410"),
+                  L(m(13, 0), m(14, 20), "Füs", "A408"),
+                  L(m(14, 30), m(15, 10), "OA_Mat", "A309")
+              ),
+              listOf(
+                  L(m(8, 15), m(9, 40), "Käsitöö гр.1 / Tehn", ""),
+                  L(m(9, 50), m(11, 10), "Eesti", "A309, A324"),
+                  L(m(11, 10), m(12, 10), "Kl.juh", "A309 · Söök/Õue"),
+                  L(m(12, 10), m(12, 50), "Mus", "B204"),
+                  L(m(13, 0), m(14, 20), "IK", "")
+              )
+          )
+
+          private const val TICK = "com.vibe.schedule.TICK"
+
+          private fun pi(c: Context): PendingIntent =
+              PendingIntent.getBroadcast(
+                  c, 0, Intent(c, W::class.java).setAction(TICK),
+                  PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+              )
+
+          private fun tick(c: Context) {
+              val am = c.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+              val next = (System.currentTimeMillis() / 60000 + 1) * 60000
+              am.setAndAllowWhileIdle(AlarmManager.RTC, next, pi(c))
+          }
+
+          private fun ell(s: String, tp: TextPaint, avail: Float): String =
+              TextUtils.ellipsize(s, tp, max(10f, avail), TextUtils.TruncateAt.END).toString()
+
+          private fun draw(cv: Canvas, w: Float, h: Float, u: Float) {
+              val now = Calendar.getInstance()
+              val dow = (now.get(Calendar.DAY_OF_WEEK) + 5) % 7
+              val mins = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
+              val live = dow < 5 && mins < DAYS[dow].last().e
+              val d = if (live) dow else (if (dow >= 4) 0 else dow + 1)
+              val list = DAYS[d]
+
+              val p = Paint(Paint.ANTI_ALIAS_FLAG)
+              p.color = Color.argb(240, 20, 20, 25)
+              cv.drawRoundRect(RectF(0f, 0f, w, h), 22 * u, 22 * u, p)
+
+              val tp = TextPaint(Paint.ANTI_ALIAS_FLAG)
+              tp.typeface = Typeface.DEFAULT_BOLD
+              tp.textSize = 16 * u
+              tp.color = Color.WHITE
+              cv.drawText((if (live) "" else "Дальше · ") + DN[d], 16 * u, 30 * u, tp)
+
+              var info = ""
+              if (live) {
+                  val a = list.firstOrNull { mins >= it.s && mins < it.e }
+                  if (a != null) {
+                      info = "ещё ${a.e - mins} мин"
+                  } else {
+                      val nx = list.firstOrNull { it.s > mins }
+                      if (nx != null) info = "урок через ${nx.s - mins} мин"
+                  }
+              }
+              tp.textSize = 12 * u
+              tp.color = Color.rgb(180, 170, 255)
+              tp.textAlign = Paint.Align.RIGHT
+              cv.drawText(info, w - 16 * u, 30 * u, tp)
+              tp.textAlign = Paint.Align.LEFT
+
+              val top = 42 * u
+              val bot = h - 10 * u
+              val rh = min((bot - top) / list.size, 58 * u)
+              val gap = 4 * u
+
+              list.forEachIndexed { i, x ->
+                  val y0 = top + i * rh
+                  val y1 = y0 + rh - gap
+                  val active = live && mins >= x.s && mins < x.e
+                  val past = live && mins >= x.e
+                  val col = Color.HSVToColor(floatArrayOf((abs(x.t.hashCode()) % 360).toFloat(), 0.45f, 0.95f))
+                  val r = RectF(10 * u, y0, w - 10 * u, y1)
+
+                  p.style = Paint.Style.FILL
+                  p.color = if (active) Color.argb(90, Color.red(col), Color.green(col), Color.blue(col))
+                  else Color.argb(if (past) 14 else 30, 255, 255, 255)
+                  cv.drawRoundRect(r, 12 * u, 12 * u, p)
+
+                  if (active) {
+                      p.style = Paint.Style.STROKE
+                      p.strokeWidth = 1.5f * u
+                      p.color = col
+                      cv.drawRoundRect(r, 12 * u, 12 * u, p)
+                      p.style = Paint.Style.FILL
+                      val f = (mins - x.s).toFloat() / (x.e - x.s)
+                      val bx = r.left + 16 * u
+                      cv.drawRoundRect(
+                          RectF(bx, y1 - 6 * u, bx + (r.width() - 32 * u) * f, y1 - 3 * u),
+                          2 * u, 2 * u, p
+                      )
+                  }
+
+                  p.style = Paint.Style.FILL
+                  p.color = col
+                  p.alpha = if (past) 80 else 255
+                  cv.drawRoundRect(RectF(r.left + 6 * u, y0 + 8 * u, r.left + 9 * u, y1 - 8 * u), 2 * u, 2 * u, p)
+
+                  val rowH = y1 - y0
+                  val ts = min(15 * u, rowH * 0.34f)
+                  val b1 = y0 + rowH * 0.45f
+                  val b2 = y0 + rowH * 0.78f
+                  val tx = r.left + 16 * u
+                  val x2 = tx + 42 * u
+                  val bright = if (past) Color.argb(110, 255, 255, 255) else Color.WHITE
+                  val dim = if (past) Color.argb(80, 200, 200, 210) else Color.rgb(170, 170, 185)
+
+                  tp.typeface = Typeface.DEFAULT
+                  tp.textSize = ts * 0.8f
+                  tp.color = dim
+                  cv.drawText("%02d:%02d".format(x.s / 60, x.s % 60), tx, b1, tp)
+
+                  tp.typeface = Typeface.DEFAULT_BOLD
+                  tp.textSize = ts
+                  tp.color = bright
+                  cv.drawText(ell(x.t, tp, r.right - 10 * u - x2), x2, b1, tp)
+
+                  if (x.n.isNotEmpty()) {
+                      tp.typeface = Typeface.DEFAULT
+                      tp.textSize = ts * 0.78f
+                      tp.color = dim
+                      cv.drawText(ell(x.n, tp, r.right - 10 * u - x2), x2, b2, tp)
+                  }
+              }
+          }
+
+          private fun render(c: Context, mgr: AppWidgetManager, id: Int) {
+              val o = mgr.getAppWidgetOptions(id)
+              val dens = c.resources.displayMetrics.density
+              val wd = max(250, o.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250))
+              val hd = max(250, o.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 250))
+              var w = wd * dens
+              var h = hd * dens
+              val s = min(1f, 900f / max(w, h))
+              w *= s
+              h *= s
+              val bmp = Bitmap.createBitmap(w.toInt(), h.toInt(), Bitmap.Config.ARGB_8888)
+              draw(Canvas(bmp), w, h, dens * s)
+              val rv = RemoteViews(c.packageName, R.layout.widget)
+              rv.setImageViewBitmap(R.id.img, bmp)
+              mgr.updateAppWidget(id, rv)
+          }
+
+          class W : AppWidgetProvider() {
+              override fun onUpdate(c: Context, mgr: AppWidgetManager, ids: IntArray) {
+                  ids.forEach { render(c, mgr, it) }
+                  tick(c)
+              }
+
+              override fun onAppWidgetOptionsChanged(c: Context, mgr: AppWidgetManager, id: Int, o: Bundle?) {
+                  render(c, mgr, id)
+              }
+
+              override fun onReceive(c: Context, i: Intent) {
+                  super.onReceive(c, i)
+                  if (i.action == TICK) {
+                      val mgr = AppWidgetManager.getInstance(c)
+                      mgr.getAppWidgetIds(ComponentName(c, W::class.java)).forEach { render(c, mgr, it) }
+                      tick(c)
+                  }
+              }
+
+              override fun onDisabled(c: Context) {
+                  (c.getSystemService(Context.ALARM_SERVICE) as AlarmManager).cancel(pi(c))
+              }
+          }
+          EOF
+      - name: Build
+        run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: schedule-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
